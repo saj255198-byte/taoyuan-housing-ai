@@ -1,22 +1,35 @@
+from pathlib import Path
+
 import joblib
-import pandas as pd
 import streamlit as st
+
+from estimator import build_sample, estimate, infer_building_type, judge_asking_price, resolve_tx_ym
+
+MODEL_PATH = Path(__file__).parent / "taoyuan_rf_model.joblib"
+DEFAULT_ZONE = "中壢_內壢生活圈"
 
 st.set_page_config(page_title="桃園／中壢 AI 看房估價", page_icon="🏠", layout="centered")
 
-@st.cache_resource
-def load_bundle():
-    return joblib.load("taoyuan_rf_model.joblib")
 
-bundle = load_bundle()
-model = bundle["model"]
+@st.cache_resource
+def load_bundle(path: Path = MODEL_PATH) -> dict:
+    return joblib.load(path)
+
+
+try:
+    bundle = load_bundle()
+except FileNotFoundError:
+    st.error(f"找不到模型檔：`{MODEL_PATH.name}`，請先執行 notebook 任務五產生模型。")
+    st.stop()
+
 parking_map = bundle["parking_map"]
+tx_ym = resolve_tx_ym(bundle)
 
 st.title("🏠 桃園／中壢 AI 看房估價計算機")
-st.caption("輸入物件條件與賣方開價，即時比對近兩年實價登錄模型行情")
+st.caption(f"輸入物件條件與賣方開價，即時比對實價登錄模型行情（估價基準：{tx_ym // 100} 年 {tx_ym % 100} 月）")
 
-zones = sorted(list(parking_map.keys()))
-default_idx = zones.index("中壢_內壢生活圈") if "中壢_內壢生活圈" in zones else 0
+zones = sorted(parking_map)
+default_idx = zones.index(DEFAULT_ZONE) if DEFAULT_ZONE in zones else 0
 
 with st.form("house_form"):
     living_zone = st.selectbox("📍 選擇生活圈", zones, index=default_idx)
@@ -30,59 +43,44 @@ with st.form("house_form"):
         total_floors_num = st.number_input("總樓層數", min_value=1, max_value=50, value=14, step=1)
         parking_count = st.selectbox("車位數量", [0, 1, 2], index=1)
 
-    with st.expander("進階條件（得房率／廳衛／屋型）"):
+    with st.expander("進階條件（得房率／廳衛）"):
         main_area_ratio = st.slider("主建物佔比（得房率）", 0.45, 0.85, 0.65, 0.01)
         hall = st.number_input("廳數", 0, 5, 2)
         bath = st.number_input("衛數", 1, 5, 2)
-        building_type = st.selectbox("建物型態", ["住宅大樓(11層含以上有電梯)", "華廈(10層含以下有電梯)"])
+        st.caption("建物型態依總樓層自動判斷：11 層含以上為住宅大樓，10 層含以下為華廈。")
 
-    asking_total_wan = st.number_input("🏷️ 賣方開價總價（萬，選填）", min_value=0, max_value=20000, value=1200, step=10)
-    submitted = st.form_submit_button("🔍 立即 AI 估價", use_container_width=True)
+    asking_total_wan = st.number_input(
+        "🏷️ 賣方開價總價（萬，選填）", min_value=0, max_value=20000, value=None, step=10,
+        placeholder="未填則不做開價比較",
+    )
+    submitted = st.form_submit_button("🔍 立即 AI 估價", width="stretch")
 
 if submitted:
-    sample = pd.DataFrame([{
-        "living_zone": living_zone,
-        "building_type": building_type,
-        "has_management": "有",
-        "has_elevator": "有",
-        "house_age": float(house_age),
-        "net_house_ping": float(net_house_ping),
-        "main_area_ratio": float(main_area_ratio),
-        "floor_num": float(floor_num),
-        "total_floors_num": float(total_floors_num),
-        "floor_ratio": min(max(floor_num / max(total_floors_num, 1), 0.0), 1.0),
-        "room": int(room),
-        "hall": int(hall),
-        "bath": int(bath),
-        "has_parking": 1 if parking_count > 0 else 0,
-        "tx_ym": 202612,
-    }])
+    if floor_num > total_floors_num:
+        st.error(f"所在樓層（{floor_num}）不可大於總樓層數（{total_floors_num}），請重新確認。")
+        st.stop()
 
-    pred_unit = float(model.predict(sample)[0])
-    low_unit, high_unit = max(pred_unit - 2.5, 12.0), pred_unit + 2.5
-    park_unit = parking_map.get(living_zone, 190.0)
-    park_total = park_unit * parking_count
-
-    est_total = pred_unit * net_house_ping + park_total
-    low_total = low_unit * net_house_ping + park_total
-    high_total = high_unit * net_house_ping + park_total
+    building_type = infer_building_type(total_floors_num)
+    sample = build_sample(
+        living_zone=living_zone, house_age=house_age, net_house_ping=net_house_ping,
+        floor_num=floor_num, total_floors_num=total_floors_num,
+        room=room, hall=hall, bath=bath, parking_count=parking_count,
+        main_area_ratio=main_area_ratio, tx_ym=tx_ym, building_type=building_type,
+    )
+    est = estimate(bundle, sample, parking_count)
 
     st.divider()
+    st.caption(f"建物型態：{building_type}")
     m1, m2 = st.columns(2)
-    m1.metric("合理純屋單價", f"{pred_unit:.1f} 萬/坪", f"區間 {low_unit:.1f}～{high_unit:.1f}")
-    m2.metric("合理總價中位數（含車位）", f"{est_total:,.0f} 萬", f"區間 {low_total:,.0f}～{high_total:,.0f} 萬")
+    m1.metric("合理純屋單價", f"{est.pred_unit:.1f} 萬/坪",
+              f"區間 {est.low_unit:.1f}～{est.high_unit:.1f}", delta_color="off", delta_arrow="off")
+    m2.metric("合理總價中位數（含車位）", f"{est.est_total:,.0f} 萬",
+              f"區間 {est.low_total:,.0f}～{est.high_total:,.0f} 萬", delta_color="off", delta_arrow="off")
 
     if parking_count > 0:
-        st.info(f"🚗 {living_zone} 平均車位行情：約 **{park_unit:.0f} 萬/個**（已計入 {park_total:.0f} 萬）")
+        st.info(f"🚗 {living_zone} 平均車位行情：約 **{est.park_unit:.0f} 萬/個**（已計入 {est.park_total:.0f} 萬）")
 
-    if asking_total_wan > 0:
-        diff_wan = asking_total_wan - est_total
-        diff_pct = (diff_wan / est_total) * 100
-        if diff_pct <= -5:
-            st.success(f"🔥 開價 {asking_total_wan:,} 萬（比模型低 {abs(diff_wan):,.0f} 萬 / {diff_pct:+.1f}%）→ **明顯低於行情，建議優先看屋！**")
-        elif diff_pct <= 5:
-            st.success(f"✅ 開價 {asking_total_wan:,} 萬（與模型差 {diff_wan:+,.0f} 萬 / {diff_pct:+.1f}%）→ **貼近市場合理價，可正常出價。**")
-        elif diff_pct <= 15:
-            st.warning(f"⚠️ 開價 {asking_total_wan:,} 萬（高出模型 {diff_wan:+,.0f} 萬 / {diff_pct:+.1f}%）→ **常見開價水分，建議從 {est_total:,.0f} 萬附近起談。**")
-        else:
-            st.error(f"🚨 開價 {asking_total_wan:,} 萬（高出模型 {diff_wan:+,.0f} 萬 / {diff_pct:+.1f}%）→ **開價明顯偏高，建議大幅議價或觀望。**")
+    if asking_total_wan:
+        v = judge_asking_price(asking_total_wan, est.est_total)
+        show = {"success": st.success, "warning": st.warning, "error": st.error}[v.level]
+        show(f"{v.icon} 開價 {asking_total_wan:,} 萬（與模型差 {v.diff_wan:+,.0f} 萬 / {v.diff_pct:+.1f}%）→ **{v.message}**")
