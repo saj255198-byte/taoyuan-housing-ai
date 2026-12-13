@@ -15,12 +15,12 @@ HIGH_RISE_MIN_FLOORS = 11     # 11 層含以上 → 住宅大樓
 BUILDING_TYPE_HIGH_RISE = "住宅大樓(11層含以上有電梯)"
 BUILDING_TYPE_MID_RISE = "華廈(10層含以下有電梯)"
 
-# 開價判斷門檻：(差異百分比上限, 等級, 結論)，依序比對
+# 開價判斷門檻：(差異百分比上限, 等級, 圖示, 標籤, 結論)，依序比對
 VERDICT_RULES = [
-    (-5.0, "success", "🔥", "明顯低於行情，建議優先看屋！"),
-    (5.0, "success", "✅", "貼近市場合理價，可正常出價。"),
-    (15.0, "warning", "⚠️", "常見開價水分，建議從 {est:,.0f} 萬附近起談。"),
-    (float("inf"), "error", "🚨", "開價明顯偏高，建議大幅議價或觀望。"),
+    (-5.0, "success", "🔥", "低於行情", "開價明顯低於模型行情，具備價格優勢，建議優先安排看屋。"),
+    (5.0, "success", "✅", "貼近行情", "開價落於市場合理區間內，可依屋況與社區條件正常出價。"),
+    (15.0, "warning", "⚠️", "略高於行情", "屬於市場常見開價空間，建議從 {est:,.0f} 萬附近切入議價。"),
+    (float("inf"), "error", "🚨", "明顯偏高", "開價顯著高於區域實價水準，建議大幅議價或持續觀望。"),
 ]
 
 
@@ -38,11 +38,12 @@ class Estimate:
 
 @dataclass
 class Verdict:
-    level: str        # success / warning / error（對應 st.success 等）
+    level: str        # success / warning / error
     icon: str
     message: str
     diff_wan: float
     diff_pct: float
+    label: str = ""
 
 
 def infer_building_type(total_floors: int) -> str:
@@ -137,7 +138,62 @@ def judge_asking_price(asking_total_wan: float, est_total: float) -> Verdict:
     """比較開價與模型估價，回傳議價建議。"""
     diff_wan = asking_total_wan - est_total
     diff_pct = diff_wan / est_total * 100
-    for upper, level, icon, template in VERDICT_RULES:
+    for upper, level, icon, label, template in VERDICT_RULES:
         if diff_pct <= upper:
-            return Verdict(level, icon, template.format(est=est_total), diff_wan, diff_pct)
+            return Verdict(level, icon, template.format(est=est_total), diff_wan, diff_pct, label=label)
     raise AssertionError("unreachable")
+
+
+def explain_price_factors(model, sample: pd.DataFrame) -> pd.DataFrame:
+    """單筆估價敏感度拆解（局部反事實分析）。
+
+    將物件的各項條件逐一替換為「標準參考屋（屋齡15年、30坪、7/14樓、得房率65%、3房2廳2衛含車位）」，
+    以單次批次推論計算各項條件相較標準屋的單價加減分（萬/坪），免除額外套件依賴且推論僅需數毫秒。
+    """
+    base_row = sample.iloc[0].to_dict()
+    scenarios = [
+        ("屋齡（基準 15 年）", {"house_age": 15.0}),
+        ("純屋坪數（基準 30 坪）", {"net_house_ping": 30.0}),
+        ("樓層樓高（基準 7/14 樓）", {
+            "floor_num": 7.0,
+            "total_floors_num": 14.0,
+            "floor_ratio": 0.5,
+            "building_type": infer_building_type(14),
+        }),
+        ("得房率（基準 65%）", {"main_area_ratio": 0.65}),
+        ("格局車位（基準 3房含車）", {"room": 3, "hall": 2, "bath": 2, "has_parking": 1}),
+    ]
+
+    rows = [base_row]
+    for _, overrides in scenarios:
+        alt = base_row.copy()
+        alt.update(overrides)
+        rows.append(alt)
+
+    preds = model.predict(pd.DataFrame(rows))
+    actual_pred = float(preds[0])
+
+    records = []
+    for idx, (label, _) in enumerate(scenarios, start=1):
+        delta = round(actual_pred - float(preds[idx]), 2)
+        records.append({"條件因子": label, "單價影響 (萬/坪)": delta})
+
+    return pd.DataFrame(records).sort_values("單價影響 (萬/坪)", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
+
+
+def find_similar_comps(
+    comps_df: pd.DataFrame,
+    living_zone: str,
+    house_age: float,
+    net_house_ping: float,
+    top_k: int = 5,
+) -> pd.DataFrame:
+    """從近期成屋實價登錄中，找出同生活圈最相似的 Top K 成交案例。"""
+    sub = comps_df[comps_df["living_zone"] == living_zone].copy()
+    if sub.empty:
+        return sub
+
+    # 以屋齡差（每 5 年為 1 單位）與坪數差（每 8 坪為 1 單位）加權排序，同分優先較新交易
+    sub["_dist"] = (sub["house_age"] - house_age).abs() / 5.0 + (sub["net_house_ping"] - net_house_ping).abs() / 8.0
+    return sub.sort_values(["_dist", "tx_ym"], ascending=[True, False]).head(top_k).drop(columns=["_dist"]).reset_index(drop=True)
+
