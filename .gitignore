@@ -1,0 +1,21 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python / Jupyter caches
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+
+# OS files
+.DS_Store
+
+# Local raw data & database (not needed for Streamlit Cloud deployment)
+data/
+taoyuan_housing.db
+
+# Personal interview prep & slide drafts
+design_and_interview_guide.md
+portfolio_slides.html
+portfolio_slides.md

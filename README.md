@@ -51,18 +51,33 @@ flowchart LR
 
 ---
 
+## 專案文件（Engineering Docs）
+
+| 文件 | 內容說明 |
+| :--- | :--- |
+| [需求規格書 (REQUIREMENTS_SPEC.md)](./docs/REQUIREMENTS_SPEC.md) | 專案痛點、FR/NFR 功能規格與可執行驗收標準（AC-01～AC-06） |
+| [技術規格書 (TECH_SPEC.md)](./docs/TECH_SPEC.md) | ETL 資料漏斗、15 維特徵定義、`estimator.py` 介面與資安設計 |
+| [系統架構圖 (ARCHITECTURE.md)](./docs/ARCHITECTURE.md) | 離線訓練與線上推論架構圖、請求序列圖（Sequence Diagram）與資料漏斗 |
+| [模型卡與評估報告 (MODEL_CARD_AND_EVALUATION.md)](./docs/MODEL_CARD_AND_EVALUATION.md) | 時序盲測結果、14 個生活圈實測樣本分佈、已知限制與季度維運 SOP |
+| [QA 驗收報告 (QA_CHECKLIST_AND_REPORT.md)](./docs/QA_CHECKLIST_AND_REPORT.md) | 單元測試、無頭 AppTest 與實機瀏覽器 QA 驗收矩陣 |
+
+---
+
 ## 專案結構
 
 ```text
 .
-├── app.py                   # Streamlit 互動估價介面
-├── estimator.py             # 核心推論、動態區間、因子拆解與相似案例檢索模組
-├── taoyuan_rf_model.joblib  # 封存之 Random Forest Pipeline 與行情設定（5.8 MB）
-├── recent_comps.csv         # 2025/01 起近期成屋成交摘要（供 Top 5 相似案例參考）
-├── requirements.txt         # 鎖定版本之相依套件
+├── app.py                        # Streamlit 互動估價介面
+├── estimator.py                  # 核心推論、動態區間、因子拆解與相似案例檢索模組
+├── taoyuan_rf_model.joblib       # 封存之 Random Forest Pipeline 與行情設定（5.8 MB）
+├── recent_comps.csv              # 2025/01 起去識別化近期成屋摘要（供 Top 5 參考）
+├── requirements.txt              # 鎖定版本之相依套件
+├── .streamlit/
+│   └── config.toml               # 淺色高對比主題與隱藏錯誤堆疊設定
+├── docs/                         # 需求規格、技術規格、架構圖、模型卡與 QA 報告
 ├── tests/
-│   └── test_estimator.py    # 單元測試（unittest / pytest 相容）
-└── 房價預測.ipynb            # 完整 ETL、資料清洗、特徵工程與模型訓練實驗紀錄
+│   └── test_estimator.py         # 單元測試（unittest / pytest 相容）
+└── 房價預測.ipynb                 # 完整 ETL、資料清洗、特徵工程與模型訓練實驗紀錄
 ```
 
 ---

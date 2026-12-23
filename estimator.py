@@ -136,6 +136,8 @@ def estimate(bundle: dict, sample: pd.DataFrame, parking_count: int) -> Estimate
 
 def judge_asking_price(asking_total_wan: float, est_total: float) -> Verdict:
     """比較開價與模型估價，回傳議價建議。"""
+    if not (np.isfinite(asking_total_wan) and np.isfinite(est_total)) or est_total <= 0:
+        raise ValueError("估價基準總價必須為正數且為有效數值")
     diff_wan = asking_total_wan - est_total
     diff_pct = diff_wan / est_total * 100
     for upper, level, icon, label, template in VERDICT_RULES:
